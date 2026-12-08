@@ -11,25 +11,51 @@ import unittest
 from unittest.mock import patch
 
 from qwen_asr_cli.alignment import align_text
-from qwen_asr_cli.environment import installed, select
+from qwen_asr_cli.environment import installed, probe_marker, select
 from qwen_asr_cli.installer import model
 from qwen_asr_cli.errors import CliError
 from qwen_asr_cli.output import destinations, write_outputs
 from qwen_asr_cli.process import run
 from qwen_asr_cli.worker import speech
+from qwen_asr_cli.sherpa_alignment import MandarinAligner, hanzi
 
 
 class ProtocolTests(unittest.TestCase):
-    def test_windows_does_not_offer_word_alignment(self):
+    def test_windows_mandarin_alignment_is_optional_and_requires_a_probe(self):
         with patch("qwen_asr_cli.environment.system", return_value="win"), tempfile.TemporaryDirectory() as temp:
             with patch("qwen_asr_cli.environment.home", return_value=Path(temp)):
-                info = select("auto", "auto", "zh")
-                self.assertEqual(info["backend"], "sherpa")
-                self.assertIn("sherpa", info["missing"])
+                self.assertEqual(select("auto", "auto", "zh")["models"], ["vad", "sherpa"])
+                self.assertIn("sherpa-align-zh", select("auto", "required", "auto")["missing"])
+                with patch("qwen_asr_cli.environment.installed", return_value=True):
+                    self.assertNotIn("sherpa-align-zh", select("auto", "auto", "zh")["models"])
+                    marker = probe_marker("sherpa", ["vad", "sherpa", "sherpa-align-zh"])
+                    marker.parent.mkdir()
+                    marker.touch()
+                    self.assertIn("sherpa-align-zh", select("auto", "auto", "zh")["models"])
+                    self.assertNotIn("sherpa-align-zh", select("auto", "off", "zh")["models"])
+                    self.assertNotIn("sherpa-align-zh", select("auto", "auto", "en")["models"])
                 with self.assertRaises(CliError) as error:
-                    select("auto", "required", "zh")
+                    select("auto", "required", "en")
                 self.assertEqual(error.exception.code, "ALIGNMENT_UNAVAILABLE")
-                self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_mfa_requires_complete_hanzi_words_tier(self):
+        for unsupported in ("你好2026", "你好 AI", "你好🙂"):
+            with self.assertRaises(CliError):
+                hanzi(unsupported)
+        aligner = MandarinAligner.__new__(MandarinAligner)
+        aligner.characters = set("你好")
+        word = lambda text, start, end: SimpleNamespace(text=text, start=start, end=end)
+        tier = SimpleNamespace(name="words", intervals=[word("", 0, .25), word("你", .25, .5), word("好", .5, .75)])
+        aligner.engine = SimpleNamespace(
+            create_stream=lambda: SimpleNamespace(accept_waveform=lambda *args: None),
+            compute=lambda stream, text: SimpleNamespace(tiers=[tier]),
+        )
+        phrases, words = aligner.align([0] * 16, 16, "你好！", 12)
+        self.assertEqual(phrases[0]["text"], "你好！")
+        self.assertEqual(words[-1]["endSec"], 12.75)
+        tier.intervals.pop()
+        with self.assertRaises(CliError):
+            aligner.align([0] * 16, 16, "你好！", 12)
 
     def test_alignment_keeps_text_and_audio_offsets(self):
         units = [SimpleNamespace(text="你", start_time=.25, end_time=.5),

@@ -131,5 +131,18 @@
         "url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B/resolve/c7cbfc2048c462b0d63a45797104fc9db3ad62b7/vocab.json"
       }
     ]
+  },
+  "sherpa-align-zh": {
+    "license": "MIT",
+    "revision": "fa-models-830329175",
+    "archiveRoot": "zh-large-pinyin",
+    "files": [
+      {
+        "name": "zh-large-pinyin.tar.bz2",
+        "size": 32230603,
+        "sha256": "bd2d0d58eb847cb640f7d757354f136f0675beca111a9accc6259c71d4e7e4f5",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/fa-models/zh-large-pinyin.tar.bz2"
+      }
+    ]
   }
 }

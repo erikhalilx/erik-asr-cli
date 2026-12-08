@@ -103,17 +103,24 @@ def supported():
 
 def candidate(backend, align, lang):
     force = align == "required"
-    can_align = backend == "mlx" and (lang == "auto" or lang in ALIGN_LANGUAGES)
+    mfa = backend == "sherpa" and system() == "win"
+    aligner = "sherpa-align-zh" if mfa else "aligner"
+    can_align = lang in ("auto", "zh") if mfa else (
+        backend == "mlx" and (lang == "auto" or lang in ALIGN_LANGUAGES))
     models = ["vad", backend]
-    if backend == "mlx" and can_align and (force or (align == "auto" and installed(model_path("aligner")))):
-        models.append("aligner")
+    if can_align and align != "off":
+        aligned_models = [*models, aligner]
+        optional_ready = (align == "auto" and installed(model_path(aligner))
+                          and (not mfa or probe_marker(backend, aligned_models).is_file()))
+        if force or optional_ready:
+            models = aligned_models
     missing = [] if installed(runtime_path(backend)) else ["runtime"]
     missing += [name for name in models if not installed(model_path(name))]
     if "runtime" not in missing and not ffmpeg(backend):
         missing.append("ffmpeg")
     if not missing and not probe_marker(backend, models).is_file():
         missing.append("selfTest")
-    aligned = "aligner" in models
+    aligned = aligner in models
     return {
         "backend": backend, "alignmentCapable": can_align, "alignment": "forced" if aligned else "none",
         "models": models, "missing": missing, "ready": not missing,

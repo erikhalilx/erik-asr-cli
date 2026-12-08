@@ -61,8 +61,8 @@ def verify(info, deadline, emit):
     marker = probe_marker(backend, info["models"])
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
-    if "aligner" in info["models"]:
-        probe_marker(backend, [name for name in info["models"] if name != "aligner"]).touch()
+    if len(info["models"]) == 3:
+        probe_marker(backend, info["models"][:2]).touch()
 
 
 def transcribe(args, info, hotwords, deadline, emit):

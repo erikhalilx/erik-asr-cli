@@ -5,10 +5,10 @@
 ## 适用系统 / Supported systems
 
 - Apple Silicon macOS（arm64）。支持 MLX 字词强制对齐。
-- Windows 10 或 11，x64。使用 CPU 转写和 VAD 区间字幕，真机端到端验证待完成。
+- Windows 10 或 11，x64。使用 CPU 转写，可选普通话逐字强制对齐，真机端到端验证待完成。
 - 两个平台均需原生架构的 Python 3.12。Intel Mac、Windows ARM64 和 Linux 超出本版适用范围。
 
-Apple Silicon macOS supports MLX forced word alignment. The Windows 10/11 x64 backend uses CPU transcription and VAD timing. Windows end-to-end testing is pending. Both targets require native Python 3.12.
+Apple Silicon macOS supports MLX forced word alignment. The Windows 10/11 x64 backend uses CPU transcription with optional Mandarin character alignment. Windows end-to-end testing is pending. Both targets require native Python 3.12.
 
 ## 安装
 
@@ -54,9 +54,21 @@ qwen-asr-cli transcribe --input "采访.mp4" --lang zh --align required --output
 | 平台 | 默认部署 | 字词时间戳 |
 | --- | --- | --- |
 | Apple Silicon macOS | MLX + Qwen3-ASR-0.6B | `--align required` 需要 Qwen3-ForcedAligner，支持 zh、en、yue、fr、de、it、ja、ko、pt、ru、es |
-| Windows 10 / 11 x64 | Sherpa-ONNX + Qwen3-ASR-0.6B INT8，CPU | 当前提供 VAD 区间时间戳；`--align required` 会返回 `ALIGNMENT_UNAVAILABLE` |
+| Windows 10 / 11 x64 | Sherpa-ONNX + Qwen3-ASR-0.6B INT8，CPU | 可选 `zh-large-pinyin` 普通话逐字强制对齐 |
 
 `--backend sherpa` 可在 Apple Silicon 上使用同一 CPU 路线。`--align auto` 使用已就绪的对齐能力；缺少对齐时输出语音区间字幕。`--align off` 跳过对齐。带 `words-srt` 的请求必须返回真实字词时间戳。`--hotwords-file` 接收 UTF-8 文件，每行一个热词，最多 32 个。`--audio-index` 是从 0 开始的音轨索引。字幕使用源素材时间，包括裁剪调用。词级数据也在 `transcript.json` 的 `wordSegments` 中。
+
+Windows 上按需安装约 32 MB 的中文对齐模型，已部署的转写模型可以继续使用。
+
+```powershell
+qwen-asr-cli setup --backend sherpa --lang zh --align required --json
+qwen-asr-cli transcribe --input "采访.mp4" --lang zh --align required --offline --output-dir ./aligned --format json,srt,words-srt --json
+```
+
+中文对齐成功时，JSON 会标注 `alignmentMethod=sherpa-mfa-gmm-hmm`、`alignmentModel=zh-large-pinyin` 和 `alignmentUnit=hanzi`。英文、中英混说、数字或词典外字符会使整次任务降级至 VAD 时间戳（`auto`），或返回 `ALIGNMENT_UNAVAILABLE`（`required`）。`words-srt` 要求整次任务对齐成功。
+
+Windows alignment is an optional model download (~32 MB). If any segment cannot be reliably aligned, `auto` falls back to VAD timing for the entire task. `required` and `words-srt` fail with `ALIGNMENT_UNAVAILABLE`.
+
 
 当前已在 Apple Silicon 上验证 MLX 的本地转写与强制对齐。Windows x64 已核对其运行时包和能力路由，真机推理与 8 GB 设备性能仍待验证。
 

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from qwen_asr_cli.alignment import align_text
 from qwen_asr_cli.environment import ALIGN_LANGUAGES, LANGUAGES
 from qwen_asr_cli.errors import CliError
+from qwen_asr_cli.sherpa_alignment import MODEL_ID, MODEL_NAME, PROBE_TEXT, MandarinAligner, hanzi
 
 RATE = 16000
 WINDOW = 512
@@ -127,6 +128,7 @@ def execute(request):
     config.sample_rate = RATE
     config.num_threads = 1
     detector = sherpa.VoiceActivityDetector(config, buffer_size_in_seconds=60)
+    mfa_path = request["models"].get(MODEL_ID)
     if request.get("probe"):
         recognize, aligner = models(request, sherpa)
         probe = np.zeros(RATE, dtype=np.float32)
@@ -135,12 +137,19 @@ def execute(request):
         recognize(probe)
         if aligner:
             aligner.align(probe, "test", "English")
+        if mfa_path:
+            with wave.open(str(Path(mfa_path) / "zh.wav"), "rb") as sample:
+                if sample.getsampwidth() != 2 or sample.getnchannels() != 1:
+                    raise CliError("MODEL_INVALID", "Unexpected MFA test audio format")
+                audio = np.frombuffer(sample.readframes(sample.getnframes()), dtype="<i2").astype(np.float32) / 32768
+                MandarinAligner(sherpa, mfa_path).align(audio, sample.getframerate(), PROBE_TEXT, 0)
         emit("result", result={"verified": True})
         return
 
     segments, words, coarse, languages = [], [], [], []
-    recognize = aligner = None
+    recognize = aligner = mandarin = None
     alignment_issue = None
+    alignment_elapsed = 0.0
     with wave.open(request["wavPath"], "rb") as reader:
         frames = reader.getnframes()
         for start, data in speech(reader, detector, np, request["chunkSeconds"] * RATE):
@@ -158,14 +167,24 @@ def execute(request):
                 if code != "auto":
                     languages.append(code)
                 coarse.append({"text": text, "startSec": left, "endSec": right})
-                if aligner and not alignment_issue:
+                if (aligner or mfa_path) and not alignment_issue:
                     try:
-                        if code not in ALIGN_LANGUAGES:
-                            raise CliError("ALIGNMENT_UNAVAILABLE", f"Alignment unavailable for {language!r}")
-                        phrases, units = align_text(text, aligner.align(data, text, language), left, right - left)
+                        if mfa_path:
+                            hanzi(text)
+                            if mandarin is None:
+                                mandarin = MandarinAligner(sherpa, mfa_path)
+                            align_started = time.monotonic()
+                            try:
+                                phrases, units = mandarin.align(data, RATE, text, left)
+                            finally:
+                                alignment_elapsed += time.monotonic() - align_started
+                        else:
+                            if code not in ALIGN_LANGUAGES:
+                                raise CliError("ALIGNMENT_UNAVAILABLE", f"Alignment unavailable for {language!r}")
+                            phrases, units = align_text(text, aligner.align(data, text, language), left, right - left)
                         segments.extend(phrases)
                         words.extend(units)
-                    except (CliError, ValueError) as exc:
+                    except (CliError, ValueError, RuntimeError, OSError) as exc:
                         if request["alignment"] == "required":
                             raise CliError("ALIGNMENT_UNAVAILABLE", str(exc)) from exc
                         alignment_issue = str(exc)
@@ -177,9 +196,12 @@ def execute(request):
     emit("result", result={
         "alignment": "forced" if forced else "none",
         "alignmentReason": alignment_issue,
+        **({"alignmentMethod": "sherpa-mfa-gmm-hmm", "alignmentModel": MODEL_NAME,
+            "alignmentUnit": "hanzi"} if forced and mfa_path else {}),
         "detectedLanguage": languages[0] if languages and len(set(languages)) == 1 else "auto",
         "segments": segments if forced else coarse, "wordSegments": words if forced else [],
-        "timing": {"audioSec": frames / RATE, "inferenceSec": elapsed, "peakRssBytes": peak_memory()},
+        "timing": {"audioSec": frames / RATE, "inferenceSec": elapsed, "peakRssBytes": peak_memory(),
+                   **({"alignmentSec": alignment_elapsed} if mfa_path else {})},
     })
 
 
