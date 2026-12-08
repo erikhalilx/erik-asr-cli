@@ -72,6 +72,22 @@ Windows alignment is an optional model download (~32 MB). If any segment cannot 
 
 当前已在 Apple Silicon 上验证 MLX 的本地转写与强制对齐。Windows x64 已核对其运行时包和能力路由，真机推理与 8 GB 设备性能仍待验证。
 
+## 复用本机权重 / Import existing weights
+
+在 Apple Silicon macOS 上，可以从已有的 `qwen.local.json` 导入 MLX 转写及对齐权重。省略 `--config` 时使用 `~/Library/Application Support/LocalTranscription/qwen.local.json`。导入支持相对于配置文件或绝对的模型路径，逐文件校验 SHA-256，并将匹配的文件独立复制到 CLI 缓存。预检与导入均离线，原文件保持只读。
+
+On Apple Silicon macOS, import compatible MLX weights from an existing `qwen.local.json`. Both commands run offline. The plan is read-only, and import stores separate, checksum-verified copies.
+
+```sh
+qwen-asr-cli models import --config "/path/to/qwen.local.json" --plan --json
+qwen-asr-cli models import --config "/path/to/qwen.local.json" --json
+qwen-asr-cli setup --backend mlx --align required --plan --json
+```
+
+读取最后一条 `type=result` 的 `outcome`、`models[].status`、`reusedBytes`、`serviceReady` 和 `setupPlan`。`complete` 退出码为 0，`partial` 或 `unavailable` 为 1。部分成功仍保留已导入组。每组状态为 `already_installed`、`importable`、`imported`、`missing`、`invalid` 或 `failed`。预检的 `reusedBytes` 是预计复用量，执行时是实际导入量。预检的 `setupPlan` 反映当前缓存，执行后反映导入后的缓存。`remainingAfterImport` 列出按预检结果导入后仍需处理的组件。运行时、VAD 和推理自检由后续 `setup` 处理，完成后由 `doctor` 确认就绪。
+
+Agents can read `outcome`, `models[].status`, `reusedBytes`, `serviceReady`, and `setupPlan` from the final JSON result. Exit 0 means both groups are available for import or installed. Exit 1 includes partial success. Run `setup` for remaining components and `doctor` to check inference readiness.
+
 ## Agent 协议
 
 每个 stdout 行为独立 JSON 对象。`transcribe` 成功时以 `type: "result"` 结尾，转写数据放在 `result` 对象中。进度事件包括 `type: "progress"` 和 `stage`。日志由 stderr 承载，退出码 0 为成功，2 为参数错误，130 为取消，1 为其他错误。调用方可根据 `type: "error"` 与稳定的 `code` 处理 `NEEDS_SETUP`、`ALIGNMENT_UNAVAILABLE`、`NO_SPEECH`、`TIMEOUT`、`OUTPUT_EXISTS` 等状态。`doctor` 是查询命令，读取 `ready`、`code` 和 `plan` 判断就绪情况。

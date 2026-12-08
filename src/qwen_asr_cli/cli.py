@@ -11,6 +11,7 @@ from . import PROTOCOL, VERSION
 from .environment import (BACKENDS, LANGUAGES, MODELS, candidate, device_info, home, installed, model_path,
                           select, supported)
 from .errors import CliError
+from .model_import import import_models
 from .inference import transcribe, verify
 from .installer import exclusive, install_runtime, model, plan
 from .output import FORMATS, check_existing, destinations, write_outputs
@@ -44,7 +45,10 @@ def parser():
         command = commands.add_parser(name, help=description)
         command.add_argument("--json", action="store_true", help="Explicitly request the default JSON Lines output")
         if name == "models":
-            command.add_argument("action", choices=("list",))
+            command.add_argument("action", choices=("list", "import"))
+            command.add_argument("--config", type=Path, help="Source qwen.local.json for models import")
+            command.add_argument("--plan", action="store_true", help="Verify import candidates without writing")
+            command.add_argument("--timeout", type=finite, default=None, help="Import deadline in seconds")
         if name in ("doctor", "setup", "benchmark", "transcribe"):
             command.add_argument("--backend", default="auto", choices=BACKENDS)
             command.add_argument("--align", default="auto", choices=("auto", "off", "required"))
@@ -129,6 +133,13 @@ def execute(args):
         emit("result", cliVersion=VERSION, protocolVersion=PROTOCOL)
         return
     if args.command == "models":
+        if args.action == "import":
+            timeout = 3600 if args.timeout is None else args.timeout
+            if timeout <= 0:
+                raise CliError("INVALID_ARGUMENT", "--timeout must be positive")
+            return import_models(args.config, args.plan, time.monotonic() + timeout, emit)
+        if args.config is not None or args.plan or args.timeout is not None:
+            raise CliError("INVALID_ARGUMENT", "--config, --plan and --timeout require models import")
         emit("result", home=str(home()), models=[
             {"id": name, "revision": info["revision"], "license": info["license"],
              "downloadBytes": sum(asset["size"] for asset in info["files"]),
@@ -202,8 +213,7 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     register_signals()
     try:
-        execute(parser().parse_args(argv))
-        return 0
+        return execute(parser().parse_args(argv)) or 0
     except BrokenPipeError:
         return 1
     except KeyboardInterrupt:
