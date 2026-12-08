@@ -148,7 +148,8 @@ def execute(request):
 
     segments, words, coarse, languages = [], [], [], []
     recognize = aligner = mandarin = None
-    alignment_issue = None
+    alignment_issues = []
+    aligned_count = 0
     alignment_elapsed = 0.0
     with wave.open(request["wavPath"], "rb") as reader:
         frames = reader.getnframes()
@@ -167,7 +168,7 @@ def execute(request):
                 if code != "auto":
                     languages.append(code)
                 coarse.append({"text": text, "startSec": left, "endSec": right})
-                if (aligner or mfa_path) and not alignment_issue:
+                if aligner or mfa_path:
                     try:
                         if mfa_path:
                             hanzi(text)
@@ -180,22 +181,30 @@ def execute(request):
                                 alignment_elapsed += time.monotonic() - align_started
                         else:
                             if code not in ALIGN_LANGUAGES:
-                                raise CliError("ALIGNMENT_UNAVAILABLE", f"Alignment unavailable for {language!r}")
+                                raise CliError("ALIGNMENT_UNAVAILABLE", f"Alignment unavailable for {language!r}",
+                                               reasonCode="UNSUPPORTED_LANGUAGE")
                             phrases, units = align_text(text, aligner.align(data, text, language), left, right - left)
                         segments.extend(phrases)
                         words.extend(units)
+                        aligned_count += 1
                     except (CliError, ValueError, RuntimeError, OSError) as exc:
-                        if request["alignment"] == "required":
-                            raise CliError("ALIGNMENT_UNAVAILABLE", str(exc)) from exc
-                        alignment_issue = str(exc)
+                        reason = exc.details.get("reasonCode") if isinstance(exc, CliError) else None
+                        alignment_issues.append({"code": reason or "ALIGNMENT_FAILED", "message": str(exc),
+                                                 "segmentIndex": len(coarse) - 1, "startSec": left, "endSec": right})
             emit("progress", stage="transcribe", completedSec=right, totalSec=frames / RATE)
     if not coarse:
         raise CliError("NO_SPEECH", "No speech recognized in the requested audio")
-    forced = bool(words) and not alignment_issue
+    if alignment_issues and request["alignment"] == "required":
+        first = alignment_issues[0]
+        raise CliError("ALIGNMENT_UNAVAILABLE", first["message"], reasonCode=first["code"])
+    forced = bool(words) and not alignment_issues
     elapsed = time.monotonic() - started
     emit("result", result={
         "alignment": "forced" if forced else "none",
-        "alignmentReason": alignment_issue,
+        "alignmentReason": alignment_issues[0]["message"] if alignment_issues else None,
+        "alignmentIssues": alignment_issues,
+        "alignmentCoverage": {"alignedSegments": aligned_count, "totalSegments": len(coarse)},
+        **({"partialWordSegments": words} if alignment_issues and words else {}),
         **({"alignmentMethod": "sherpa-mfa-gmm-hmm", "alignmentModel": MODEL_NAME,
             "alignmentUnit": "hanzi"} if forced and mfa_path else {}),
         "detectedLanguage": languages[0] if languages and len(set(languages)) == 1 else "auto",
@@ -213,7 +222,7 @@ if __name__ == "__main__":
         try:
             execute(json.loads(sys.stdin.readline()))
         except CliError as exc:
-            emit("error", code=exc.code, message=str(exc))
+            emit("error", code=exc.code, message=str(exc), **exc.details)
             sys.exit(1)
         except Exception as exc:
             traceback.print_exc()

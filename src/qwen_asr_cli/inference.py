@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -22,7 +23,10 @@ def invoke(command, request, deadline, emit):
         elif kind == "result":
             result = event.get("result")
         elif kind == "error":
-            error = CliError(event.get("code", "INFERENCE_FAILED"), str(event.get("message", "Worker failed")))
+            details = {key: value for key, value in event.items()
+                       if key not in ("type", "version", "code", "message")}
+            error = CliError(event.get("code", "INFERENCE_FAILED"),
+                             str(event.get("message", "Worker failed")), **details)
 
     try:
         run(command, request=request, on_event=receive, deadline=deadline, code="INFERENCE_FAILED")
@@ -65,19 +69,40 @@ def verify(info, deadline, emit):
         probe_marker(backend, info["models"][:2]).touch()
 
 
+
+def report_audio_index(diagnostic, requested):
+    input_report = diagnostic.split("Stream mapping:", 1)[0]
+    tracks = re.findall(r"^\s*Stream #0:(\d+).*?: Audio:", input_report, re.MULTILINE)
+    if "matches no streams" in diagnostic and "Input #0," in input_report and requested >= len(tracks):
+        available = list(range(len(tracks)))
+        raise CliError("AUDIO_INDEX_UNAVAILABLE",
+                       f"Audio index {requested} is unavailable. Available audio indices: {available}",
+                       audioIndex=requested, availableAudioIndices=available)
+
+
 def transcribe(args, info, hotwords, deadline, emit):
     backend = info["backend"]
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="asr-media-") as temp:
         wav = Path(temp) / "audio.wav"
         emit("progress", stage="decode", backend=backend)
-        command = [ffmpeg(backend), "-nostdin", "-hide_banner", "-loglevel", "error",
+        command = [ffmpeg(backend), "-nostdin", "-hide_banner", "-loglevel", "info", "-nostats",
                    "-protocol_whitelist", "file", "-i", args.input, "-ss", str(args.start)]
         if args.end is not None:
             command += ["-t", str(args.end - args.start)]
         command += ["-map", f"0:a:{args.audio_index}", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000",
                     "-c:a", "pcm_s16le", "-f", "wav", wav]
-        run(command, deadline=deadline, code="DECODE_FAILED")
+        with tempfile.TemporaryFile() as diagnostic:
+            try:
+                run(command, deadline=deadline, code="DECODE_FAILED", stderr=diagnostic)
+            except CliError as exc:
+                if exc.code != "DECODE_FAILED":
+                    raise
+                diagnostic.seek(0)
+                message = diagnostic.read().decode("utf-8", errors="replace")
+                report_audio_index(message, args.audio_index)
+                print(message.rstrip(), file=sys.stderr)
+                raise
         try:
             with wave.open(str(wav), "rb") as reader:
                 duration = reader.getnframes() / reader.getframerate()
@@ -94,7 +119,9 @@ def transcribe(args, info, hotwords, deadline, emit):
         raise CliError("NO_SPEECH", "No speech recognized in the requested audio")
     if args.align == "required" and (result["alignment"] != "forced" or not words):
         raise CliError("ALIGNMENT_UNAVAILABLE", "No forced word timings were returned")
-    for items, field in ((segments, "text"), (words, "word")):
+    for items, field in ((segments, "text"), (words, "word"),
+                         (result.get("partialWordSegments", []), "word"),
+                         (result.get("alignmentIssues", []), "message")):
         validate_timeline(items, field, duration)
         for item in items:
             for key in ("startSec", "endSec"):
@@ -105,8 +132,13 @@ def transcribe(args, info, hotwords, deadline, emit):
         timing = {}
     timing.update(audioSec=duration, elapsedSec=elapsed, rtf=elapsed / duration)
     if args.align == "auto" and result["alignment"] == "none" and not result.get("alignmentReason"):
-        result["alignmentReason"] = ("Forced alignment is unavailable for this backend or language"
-                                     if not info["alignmentCapable"] else "Forced aligner is not installed")
+        code = info["alignmentAvailability"]
+        message = {"UNSUPPORTED_LANGUAGE": "Forced alignment is unavailable for this backend or language",
+                   "ALIGNER_MISSING": "Forced aligner is not installed",
+                   "ALIGNER_UNVERIFIED": "Forced aligner has not passed setup self-test"}.get(
+                       code, "Forced alignment produced no word timings")
+        result["alignmentReason"] = message
+        result["alignmentIssues"] = [{"code": code if code != "READY" else "ALIGNMENT_FAILED", "message": message}]
     return {**result, "schemaVersion": 1, "backend": backend, "requestedLanguage": args.lang, "timeOrigin": "source",
             "timestampGranularity": "word" if result["alignment"] == "forced" else "vad-span",
             "audioIndex": args.audio_index,

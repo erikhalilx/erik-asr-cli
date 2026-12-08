@@ -17,9 +17,10 @@ def hanzi(text):
         if unicodedata.name(char, "").startswith(("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")):
             chars.append(char)
         elif not char.isspace() and not unicodedata.category(char).startswith("P"):
-            raise CliError("ALIGNMENT_UNAVAILABLE", "MFA requires Mandarin text without digits, Latin text or symbols")
+            raise CliError("ALIGNMENT_UNAVAILABLE", "MFA requires Mandarin text without digits, Latin text or symbols",
+                           reasonCode="UNSUPPORTED_TEXT")
     if not chars:
-        raise CliError("ALIGNMENT_UNAVAILABLE", "MFA requires Mandarin text")
+        raise CliError("ALIGNMENT_UNAVAILABLE", "MFA requires Mandarin text", reasonCode="UNSUPPORTED_TEXT")
     return "".join(chars)
 
 
@@ -37,7 +38,8 @@ class MandarinAligner:
     def align(self, samples, rate, text, offset):
         source = hanzi(text)
         if set(source) - self.characters:
-            raise CliError("ALIGNMENT_UNAVAILABLE", "Mandarin text contains characters outside the MFA lexicon")
+            raise CliError("ALIGNMENT_UNAVAILABLE", "Mandarin text contains characters outside the MFA lexicon",
+                           reasonCode="UNSUPPORTED_TEXT")
         stream = self.engine.create_stream()
         stream.accept_waveform(rate, samples)
         result = self.engine.compute(stream, source)

@@ -121,8 +121,20 @@ def candidate(backend, align, lang):
     if not missing and not probe_marker(backend, models).is_file():
         missing.append("selfTest")
     aligned = aligner in models
+    align_installed = can_align and installed(model_path(aligner))
+    alignment_availability = (
+        "UNSUPPORTED_LANGUAGE" if not can_align else "ALIGNER_MISSING" if not align_installed else
+        "READY" if probe_marker(backend, ["vad", backend, aligner]).is_file() else "ALIGNER_UNVERIFIED"
+    )
+    transcript_ready = (installed(runtime_path(backend)) and bool(ffmpeg(backend))
+                        and all(installed(model_path(name)) for name in ("vad", backend))
+                        and probe_marker(backend, ["vad", backend]).is_file())
     return {
         "backend": backend, "alignmentCapable": can_align, "alignment": "forced" if aligned else "none",
+        "transcriptionReady": transcript_ready,
+        "alignmentAvailability": alignment_availability,
+        "mandarinCharacterAlignmentCapable": backend == "mlx" or mfa,
+        "mandarinEnglishMixedAlignmentCapable": False,
         "models": models, "missing": missing, "ready": not missing,
         "threads": min(4, os.cpu_count() or 1), "chunkSeconds": 12,
     }

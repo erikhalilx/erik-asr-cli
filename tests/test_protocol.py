@@ -13,6 +13,7 @@ from unittest.mock import patch
 from qwen_asr_cli.alignment import align_text
 from qwen_asr_cli.environment import installed, probe_marker, select
 from qwen_asr_cli.installer import model
+from qwen_asr_cli.inference import report_audio_index
 from qwen_asr_cli.errors import CliError
 from qwen_asr_cli.output import destinations, write_outputs
 from qwen_asr_cli.process import run
@@ -56,6 +57,19 @@ class ProtocolTests(unittest.TestCase):
         tier.intervals.pop()
         with self.assertRaises(CliError):
             aligner.align([0] * 16, 16, "你好！", 12)
+
+    def test_missing_audio_index_counts_only_audio_and_keeps_other_errors_separate(self):
+        report = ("Input #0, matroska, from 'video':\n"
+                  "  Stream #0:0: Video: h264\n"
+                  "  Stream #0:3(eng): Audio: aac\n"
+                  "  Stream #0:4: Subtitle: subrip\n"
+                  "  Stream #0:5: Audio: aac\n"
+                  "Stream map '0:a:3' matches no streams.\n")
+        with self.assertRaises(CliError) as error:
+            report_audio_index(report, 3)
+        self.assertEqual(error.exception.code, "AUDIO_INDEX_UNAVAILABLE")
+        self.assertEqual(error.exception.details, {"audioIndex": 3, "availableAudioIndices": [0, 1]})
+        report_audio_index("Invalid data found when processing input", 3)
 
     def test_alignment_keeps_text_and_audio_offsets(self):
         units = [SimpleNamespace(text="你", start_time=.25, end_time=.5),

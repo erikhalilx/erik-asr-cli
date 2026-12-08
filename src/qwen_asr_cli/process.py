@@ -20,26 +20,27 @@ def register_signals():
         signal.signal(signal.SIGBREAK, cancel)
 
 
-def run(command, *, deadline, code, request=None, on_event=None):
+def run(command, *, deadline, code, request=None, on_event=None, stderr=None):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise CliError("TIMEOUT", "Operation timed out")
     env = dict(os.environ, PYTHONIOENCODING="utf-8", HF_HUB_OFFLINE="1",
                HF_HUB_DISABLE_TELEMETRY="1", TRANSFORMERS_OFFLINE="1")
     if on_event is None:
-        _run(command, deadline, code, request, on_event, env, None, None)
+        _run(command, deadline, code, request, on_event, env, None, None, stderr)
         return
     with tempfile.TemporaryDirectory(prefix="asr-process-") as directory:
         log = Path(directory) / "stdout"
         with log.open("wb") as output, log.open("rb") as reader:
-            _run(command, deadline, code, request, on_event, env, output, reader)
+            _run(command, deadline, code, request, on_event, env, output, reader, stderr)
 
 
-def _run(command, deadline, code, request, on_event, env, output, reader):
+def _run(command, deadline, code, request, on_event, env, output, reader, stderr):
     with subprocess.Popen(
         [os.fspath(arg) for arg in command],
         stdin=subprocess.PIPE if request is not None else subprocess.DEVNULL,
         stdout=output if on_event else sys.stderr,
+        stderr=stderr,
         start_new_session=os.name != "nt",
         env=env,
     ) as child:
